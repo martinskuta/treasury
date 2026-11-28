@@ -4,14 +4,15 @@ namespace Treasury.Api.Integrations;
 
 /// "PostFinance" (key postfinance): PostFinance's Kontoauszug PDF, in German (ADR-0012). PostFinance offers no
 /// camt.053 for a private account, so this is the only format read.
+/// - two layouts, each read by a reader of its own: the current one (<see cref="PostFinanceKontoauszugPdf"/>) and
+///   the one used until January 2026 (<see cref="PostFinanceKontoauszugUntil2026Pdf"/>), recognised from the first
+///   page's heading; the readers decide what is layout-specific (description, counterparty, prices)
 /// - read: the period, the IBAN and currency, the opening and closing Kontostand, the Total line and the rows
 /// - a row is dated with its booking date (Datum, printed on a day's first row only); Valuta is ignored
-/// - the description is the row's text block as printed, one line per printed line (wrapped words are not
-///   rejoined); it is part of what makes a Transaction a duplicate, so it must stay stable
+/// - the description is the row's text block, one line per printed line (wrapped words are not rejoined); it is
+///   part of what makes a Transaction a duplicate, so it must stay stable
 /// - no bank reference: the ids the statement prints exist on some kinds of row only and stay in the description
-/// - the counterparty is the line after "ZAHLUNGSEMPFÄNGER:", "ABSENDER:" or "AUFTRAGGEBER:", the merchant line of
-///   a TWINT purchase, PostFinance for its own prices, and empty otherwise
-/// - a price PostFinance charges ("PREIS FÜR ...") suggests the Tag "fee"
+/// - a price PostFinance charges suggests the Tag "fee"
 /// - reading a PDF is fragile, so the file is rejected unless the rows agree with every figure the statement
 ///   gives: each printed Saldo (one per booking date), the closing Kontostand and the Total line
 public sealed class PostFinanceIntegration : IIntegration
@@ -27,12 +28,15 @@ public sealed class PostFinanceIntegration : IIntegration
 
     public ParsedStatement Read(SourceFileContent file)
     {
-        var pdf = PostFinanceKontoauszugPdf.Read(file.Bytes);
+        // A file that isn't in the old layout is the current reader's, which rejects whatever isn't a Kontoauszug.
+        var pdf = PostFinanceKontoauszugUntil2026Pdf.Recognises(file.Bytes)
+            ? PostFinanceKontoauszugUntil2026Pdf.Read(file.Bytes)
+            : PostFinanceKontoauszugPdf.Read(file.Bytes);
         Reconcile(pdf);
         var rows = pdf.Rows.Select(row => new StatementRow(row.Date, Signed(row), pdf.Currency,
-            string.Join('\n', row.Text), Counterparty(row))
+            string.Join('\n', row.Text), row.Counterparty)
         {
-            SuggestedTags = IsPrice(row) ? FeeTags : [],
+            SuggestedTags = row.IsPrice ? FeeTags : [],
         }).ToList();
         return new ParsedStatement(rows, [pdf.Iban], new ClosingBalance(pdf.Closing.Date, pdf.Closing.Amount));
     }
@@ -40,7 +44,7 @@ public sealed class PostFinanceIntegration : IIntegration
     private static decimal Signed(PostFinanceRow row) => row.Credit ?? -row.Debit!.Value;
 
     /// Rejects the file unless the rows that were read agree with the figures the statement gives.
-    private static void Reconcile(PostFinanceKontoauszugPdf pdf)
+    private static void Reconcile(PostFinanceKontoauszug pdf)
     {
         string WithCurrency(decimal amount) => $"{Amounts.Format(amount)} {pdf.Currency}";
 
@@ -81,25 +85,6 @@ public sealed class PostFinanceIntegration : IIntegration
 
     /// The Tag suggested for a price PostFinance charges.
     private static readonly IReadOnlyList<string> FeeTags = ["fee"];
-
-    private static readonly string[] CounterpartyLabels = ["ZAHLUNGSEMPFÄNGER:", "ABSENDER:", "AUFTRAGGEBER:"];
-
-    private static bool IsPrice(PostFinanceRow row) => row.Text[0].StartsWith("PREIS FÜR", StringComparison.Ordinal);
-
-    /// Only where the statement says who it is: the line after a label, or the merchant of a TWINT purchase
-    /// (the line after "VOM dd.MM.yyyy"). A plain LASTSCHRIFT block is bank, bank address, IBAN, payee, and which
-    /// line is the payee can't be told reliably.
-    private static string? Counterparty(PostFinanceRow row)
-    {
-        if (IsPrice(row)) return "PostFinance";
-        var text = row.Text;
-        for (var i = 0; i < text.Count - 1; i++)
-            if (CounterpartyLabels.Contains(text[i])) return text[i + 1];
-        return text.Count > 2 && text[0].StartsWith("TWINT ", StringComparison.Ordinal)
-            && text[1].StartsWith("VOM ", StringComparison.Ordinal)
-            ? text[2]
-            : null;
-    }
 
     private static string Day(DateOnly date) => date.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);
 }

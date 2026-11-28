@@ -15,4 +15,14 @@ Reading a PDF is fragile, so the reader follows ADR-0010 and trusts nothing it c
 - The description is the statement's text block as printed, line by line; wrapped words are not rejoined. The counterparty is filled only where the statement labels it (`ZAHLUNGSEMPFÄNGER:`, `ABSENDER:`, `AUFTRAGGEBER:`) or its position is fixed (TWINT), and is empty otherwise.
 - The reader depends on PostFinance's PDF layout and on German. When the layout changes, imports fail loudly with a reconciliation error; they do not import wrong numbers.
 - Only the Kontoauszug is read. The credit-card invoice and other PostFinance documents are rejected.
+- Statements up to January 2026 have an older layout (still served for past months when downloaded now), read by a
+  second reader of their own rather than by making one reader tolerate both. Each reader returns the same statement,
+  and owns everything layout-specific: the description, the counterparty and which rows are PostFinance's prices.
+  The Integration recognises the layout from the first page's heading and hands the file to exactly one reader, then
+  runs the same checks on either. The old reader can be removed on its own once those statements are no longer
+  needed.
+- The old layout's PDF splits some words into touching pieces ("E-F" "INANCE"); its reader joins them, so its
+  descriptions read like the current ones. For an e-finance payment it takes the line after "E-FINANCE …" as the
+  counterparty, as that layout doesn't label it. Its prices are recognised by "PREIS FÜR" like the current layout's,
+  not yet checked against a real old price row.
 - The real statements hold personal data and are never committed; tests build synthetic PDFs.

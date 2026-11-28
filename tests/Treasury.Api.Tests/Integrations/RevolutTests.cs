@@ -83,7 +83,7 @@ public class RevolutTests
                 .Row("Jun 20, 2025", "To Olea Events", "Others", "-€21.50", "€746.43", fees: "€0.50")
                 .Total("-€21.50", fees: "€0.50"), zero: "€0.00"));
 
-        await Assert.That(statement.Rows.Where(r => r.Currency != "CHF").Select(r => (r.Currency, r.Amount)))
+        await Assert.That(statement.Rows.Where(r => r.Currency != "CHF").Select(r => (r.Currency!, r.Amount)))
             .IsEquivalentTo(new[]
             {
                 ("CZK", 10000.00m), ("CZK", 900000.00m), ("CZK", -910133.32m), ("EUR", -21.00m), ("EUR", -0.50m),

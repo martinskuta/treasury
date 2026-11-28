@@ -5,33 +5,18 @@ using UglyToad.PdfPig.Content;
 
 namespace Treasury.Api.Integrations;
 
-/// What PostFinance's Kontoauszug PDF (German) says, as printed: nothing is checked against anything else here
-/// (that is <see cref="PostFinanceIntegration"/>'s job).
-/// <param name="PeriodStart">First day of the period in the document's title.</param>
-/// <param name="PeriodEnd">Last day of the period.</param>
-/// <param name="Iban">The account's IBAN, without spaces.</param>
-/// <param name="Currency">The ISO code printed after the IBAN on the first page.</param>
-/// <param name="Opening">The "Kontostand" line above the first row.</param>
-/// <param name="Closing">The "Kontostand" line below the Total line.</param>
-/// <param name="Total">The "Total" line; a statement without rows may have none.</param>
-/// <param name="Rows">The table's rows, in document order.</param>
-internal sealed record PostFinanceKontoauszugPdf(
-    DateOnly PeriodStart,
-    DateOnly PeriodEnd,
-    string Iban,
-    string Currency,
-    PostFinanceKontostand Opening,
-    PostFinanceKontostand Closing,
-    PostFinanceTotal? Total,
-    IReadOnlyList<PostFinanceRow> Rows)
+/// Reads PostFinance's Kontoauszug PDF (German) in its current layout, used since February 2026, as printed. The
+/// layout used until then is <see cref="PostFinanceKontoauszugUntil2026Pdf"/>'s.
+/// - the counterparty is the line after "ZAHLUNGSEMPFÄNGER:", "ABSENDER:" or "AUFTRAGGEBER:", the merchant line of a
+///   TWINT purchase, PostFinance for its own prices, and empty otherwise
+/// - a row whose text starts with "PREIS FÜR" is a price PostFinance charges
+internal static class PostFinanceKontoauszugPdf
 {
-    public const string ExportHint =
-        "Download the account statement (Kontoauszug) as PDF from PostFinance e-finance, in German, and import " +
-        "that file.";
+    private const string ExportHint = PostFinanceKontoauszug.ExportHint;
 
     /// The statement is read from word positions, not from its text: a row's text is a block of several lines
     /// beside its amounts, and the amounts are told apart only by the column they are right-aligned to.
-    public static PostFinanceKontoauszugPdf Read(byte[] bytes)
+    public static PostFinanceKontoauszug Read(byte[] bytes)
     {
         if (bytes.AsSpan(0, Math.Min(bytes.Length, 1024)).IndexOf("%PDF-"u8) < 0)
             throw new StatementFormatException(
@@ -59,12 +44,31 @@ internal sealed record PostFinanceKontoauszugPdf(
         var table = new Table();
         for (var i = 0; i < pages.Count && table.Closing is null; i++) table.ReadPage(pages[i], i + 1);
 
-        return new PostFinanceKontoauszugPdf(periodStart, periodEnd, iban.Groups["iban"].Value.Replace(" ", ""),
+        return new PostFinanceKontoauszug(periodStart, periodEnd, iban.Groups["iban"].Value.Replace(" ", ""),
             iban.Groups["currency"].Value,
             table.Opening ?? throw Unreadable("the opening Kontostand wasn't found"),
             table.Closing ?? throw Unreadable("the closing Kontostand wasn't found"),
             table.Total ?? (table.Rows.Count == 0 ? null : throw Unreadable("the table has no Total line")),
-            table.Rows.Select(r => new PostFinanceRow(r.Date, r.Text, r.Credit, r.Debit, r.Saldo)).ToList());
+            table.Rows.Select(r => new PostFinanceRow(r.Date, r.Text, r.Credit, r.Debit, r.Saldo,
+                Counterparty(r.Text), IsPrice(r.Text))).ToList());
+    }
+
+    private static readonly string[] CounterpartyLabels = ["ZAHLUNGSEMPFÄNGER:", "ABSENDER:", "AUFTRAGGEBER:"];
+
+    private static bool IsPrice(List<string> text) => text[0].StartsWith("PREIS FÜR", StringComparison.Ordinal);
+
+    /// Only where the statement says who it is: the line after a label, or the merchant of a TWINT purchase
+    /// (the line after "VOM dd.MM.yyyy"). A plain LASTSCHRIFT block is bank, bank address, IBAN, payee, and which
+    /// line is the payee can't be told reliably.
+    private static string? Counterparty(List<string> text)
+    {
+        if (IsPrice(text)) return "PostFinance";
+        for (var i = 0; i < text.Count - 1; i++)
+            if (CounterpartyLabels.Contains(text[i])) return text[i + 1];
+        return text.Count > 2 && text[0].StartsWith("TWINT ", StringComparison.Ordinal)
+            && text[1].StartsWith("VOM ", StringComparison.Ordinal)
+            ? text[2]
+            : null;
     }
 
     /// The statement's layout wasn't what Treasury expects.
@@ -250,17 +254,3 @@ internal sealed record PostFinanceKontoauszugPdf(
         }
     }
 }
-
-/// A "Kontostand" line: the balance at the end of <paramref name="Date"/>.
-internal sealed record PostFinanceKontostand(DateOnly Date, decimal Amount);
-
-/// The "Total" line: the sums of the two amount columns, both positive.
-internal sealed record PostFinanceTotal(decimal Credit, decimal Debit);
-
-/// <param name="Date">The booking date ("Datum"), carried down from the day's first row.</param>
-/// <param name="Text">The lines of the row's text block, as printed.</param>
-/// <param name="Credit">"Gutschrift" (money in), positive; a row has either this or <paramref name="Debit"/>.</param>
-/// <param name="Debit">"Lastschrift" (money out), positive.</param>
-/// <param name="Saldo">The balance after the row, printed on a day's last row only.</param>
-internal sealed record PostFinanceRow(DateOnly Date, IReadOnlyList<string> Text, decimal? Credit, decimal? Debit,
-    decimal? Saldo);
