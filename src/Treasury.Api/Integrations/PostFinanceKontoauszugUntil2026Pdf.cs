@@ -13,7 +13,7 @@ namespace Treasury.Api.Integrations;
 /// - the PDF splits some words into touching pieces ("E-F" "INANCE"), which are joined; and the text has wide gaps
 ///   between some words ("3030   BERN"), which become one space
 /// - rows are told apart by the gap between them, not by the line with the amount: under a heading the amount is on
-///   a row's second line
+///   a row's second line, which may even be on the next page
 /// - PostFinance's prices are listed under a dated heading, "31.12.16 Preise": a payment under it is a price, and
 ///   "Preise" is the first line of its description; a credit under it (the interest) is not. A row whose text
 ///   starts with "PREIS FÜR", as in the current layout, is a price too
@@ -204,10 +204,26 @@ internal static class PostFinanceKontoauszugUntil2026Pdf
             for (var i = 0; i < blocks.Count; i++)
             {
                 if (Closing is not null) return; // whatever follows the closing Kontostand is not the table
-                Block(blocks[i].Select(l => (columns.Split(l, page), $"page {page}, line '{l.Text}'")).ToList(),
-                    firstOnPage: i == 0);
+                var block = blocks[i].Select(l => (columns.Split(l, page), $"page {page}, line '{l.Text}'")).ToList();
+                // A row's first lines may be the last on the page and its amount on the next: those lines are only
+                // text, and are carried over to the next page's first block.
+                if (i > 0 && i == blocks.Count - 1 && block.All(l => l.Item1 is
+                        { Date: "", Credit: "", Debit: "", Valuta: "", Saldo: "" }))
+                {
+                    _carried = block;
+                    return;
+                }
+                if (i == 0 && _carried is not null)
+                {
+                    (block, _carried) = ([.. _carried, .. block], null);
+                    Block(block, firstOnPage: false);
+                }
+                else Block(block, firstOnPage: i == 0);
             }
         }
+
+        /// The text-only lines that ended the previous page.
+        private List<(Cells, string)>? _carried;
 
         private void Block(List<(Cells Cells, string Where)> lines, bool firstOnPage)
         {

@@ -96,6 +96,24 @@ public class PostFinanceUntil2026Tests
     }
 
     [Test]
+    public async Task A_row_whose_first_line_ends_a_page_and_whose_amount_is_on_the_next_is_one_row()
+    {
+        var statement = Read(new PostFinanceKontoauszugUntil2026("01.04.2017", "30.04.2017")
+            .Opening("31.03.17", "100.00")
+            .Heading("30.04.17", "Preise")
+            .DebitOnSecondLine("2.00", null, "KARTE NR. XXXX0001", "FÜR BARGELDBEZUG AM BANCOMAT", "IM INLAND")
+            .DebitAcrossPages("0.00", "98.00", "UEBRIGE: 00-000000-0", "FÜR DIE KONTOFÜHRUNG", "PRIVATKONTO")
+            .Total("0.00", "2.00")
+            .Closing("30.04.17", "98.00"));
+
+        var last = statement.Rows[^1];
+        await Assert.That(statement.Rows).Count().IsEqualTo(2);
+        await Assert.That(last.Description).IsEqualTo("Preise\nUEBRIGE: 00-000000-0\nFÜR DIE KONTOFÜHRUNG\nPRIVATKONTO");
+        await Assert.That((last.Amount, last.Counterparty)).IsEqualTo((0.00m, "PostFinance"));
+        await Assert.That(last.SuggestedTags).IsEquivalentTo(["fee"]);
+    }
+
+    [Test]
     public async Task The_currency_is_the_one_printed_above_the_iban()
     {
         var statement = Read(new PostFinanceKontoauszugUntil2026(currency: "EUR")

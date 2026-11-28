@@ -56,6 +56,16 @@ public sealed class PostFinanceKontoauszugUntil2026(string from = "01.11.2016", 
         return Text(text[2..]);
     }
 
+    /// A row of money out whose first line is the last on its page, and whose amount is on the next page's first
+    /// line (the second line of its text).
+    public PostFinanceKontoauszugUntil2026 DebitAcrossPages(string amount, string? saldo, params string[] text)
+    {
+        Add(new Line("", text[0], "", "", "", "", Continues: false));
+        NextPage();
+        Add(new Line("", text[1], "", amount, _day, saldo ?? "", Continues: true));
+        return Text(text[2..]);
+    }
+
     /// Further lines of the text of the row above: after <see cref="NextPage"/>, a text block that runs over the
     /// page break.
     public PostFinanceKontoauszugUntil2026 Text(params string[] lines)
