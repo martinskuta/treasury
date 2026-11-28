@@ -126,6 +126,19 @@ public class PostFinanceUntil2026Tests
     }
 
     [Test]
+    public async Task The_currency_and_iban_are_read_when_the_currency_is_printed_beside_the_iban()
+    {
+        var statement = Read(new PostFinanceKontoauszugUntil2026("01.04.2018", "30.04.2018", ibanFirst: true)
+            .Opening("31.03.18", "50.00")
+            .Debit("02.04.18", "10.00", "40.00", "ESR", "01-12345-6", "Example Shop")
+            .Total("0.00", "10.00")
+            .Closing("30.04.18", "40.00"));
+
+        await Assert.That(statement.Rows.Single().Currency).IsEqualTo("CHF");
+        await Assert.That(statement.AccountIdentifiers).IsEquivalentTo([PostFinanceKontoauszugUntil2026.Iban]);
+    }
+
+    [Test]
     public async Task Rejects_an_old_statement_whose_printed_saldo_doesnt_follow_from_the_rows()
     {
         var error = ErrorOf(new PostFinanceKontoauszugUntil2026()

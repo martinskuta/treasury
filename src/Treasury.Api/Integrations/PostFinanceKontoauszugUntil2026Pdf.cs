@@ -9,7 +9,8 @@ namespace Treasury.Api.Integrations;
 /// for those months (ADR-0012). It shares nothing with <see cref="PostFinanceKontoauszugPdf"/>, the current layout's
 /// reader, so that it can be removed on its own. How it differs from the current layout:
 /// - the first page's title line also has the statement's date ("Kontoauszug 01.11.2016 - 30.11.2016 Datum:
-///   01.12.2016"), and the currency is printed on its own, above the IBAN
+///   01.12.2016"), and the currency is printed on its own at the right margin, a point above the account number or
+///   (from 2018) the IBAN
 /// - the PDF splits some words into touching pieces ("E-F" "INANCE"), which are joined; and the text has wide gaps
 ///   between some words ("3030   BERN"), which become one space
 /// - rows are told apart by the gap between them, not by the line with the amount: under a heading the amount is on
@@ -60,7 +61,7 @@ internal static class PostFinanceKontoauszugUntil2026Pdf
         var heading = header is null ? [] : first.Where(l => l.Y > header.Y).ToList();
         var title = heading.Select(l => Title.Match(l.Text)).FirstOrDefault(m => m.Success);
         var iban = heading.Select(l => IbanLine.Match(l.Text)).FirstOrDefault(m => m.Success);
-        var currency = heading.Select(l => CurrencyLine.Match(l.Text)).FirstOrDefault(m => m.Success);
+        var currency = heading.SelectMany(l => l.Words).FirstOrDefault(IsCurrency);
         if (title is null || iban is null || currency is null
             || !TryDate(title.Groups["from"].Value, "dd.MM.yyyy", out var periodStart)
             || !TryDate(title.Groups["to"].Value, "dd.MM.yyyy", out var periodEnd))
@@ -70,7 +71,7 @@ internal static class PostFinanceKontoauszugUntil2026Pdf
         for (var i = 0; i < pages.Count && table.Closing is null; i++) table.ReadPage(pages[i], i + 1);
 
         return new PostFinanceKontoauszug(periodStart, periodEnd, iban.Groups["iban"].Value.Replace(" ", ""),
-            currency.Groups["currency"].Value,
+            currency.Text,
             table.Opening ?? throw Unreadable("the opening Kontostand wasn't found"),
             table.Closing ?? throw Unreadable("the closing Kontostand wasn't found"),
             table.Total ?? (table.Rows.Count == 0 ? null : throw Unreadable("the table has no Total line")),
@@ -91,12 +92,12 @@ internal static class PostFinanceKontoauszugUntil2026Pdf
     private static readonly Regex Title = new(
         @"^Kontoauszug (?<from>\d{2}\.\d{2}\.\d{4}) - (?<to>\d{2}\.\d{2}\.\d{4}) Datum: \d{2}\.\d{2}\.\d{4}$");
 
-    /// "IBAN CH93 0076 2011 6238 5295 7".
-    private static readonly Regex IbanLine = new(@"^IBAN (?<iban>[A-Z]{2}\d{2}(?: ?[A-Z0-9])+)$");
+    /// "IBAN CH93 0076 2011 6238 5295 7", or with the currency read into it (see <see cref="IsCurrency"/>).
+    private static readonly Regex IbanLine = new(@"^IBAN (?<iban>[A-Z]{2}\d{2}(?: ?[A-Z0-9])+?)(?: [A-Z]{3})?$");
 
-    /// The currency, printed on its own at the right margin above the IBAN, so close to the account number's line
-    /// that it may be read as part of it ("Kontonummer 31-123456-7 CHF").
-    private static readonly Regex CurrencyLine = new(@"^(?:Kontonummer \S+ )?(?<currency>[A-Z]{3})$");
+    /// The currency is printed on its own at the right margin of the heading, so close to the line of the account
+    /// number or of the IBAN (whichever comes first, it varies) that it may be read as part of that line.
+    private static bool IsCurrency(Word word) => word.Left > 500 && Regex.IsMatch(word.Text, "^[A-Z]{3}$");
 
     /// "5.00", "10 019.10", "-1 250.00": a space between thousands, a dot before the decimals.
     private static readonly Regex Amount = new(@"^(?<sign>-)?(?<number>\d{1,3}(?: \d{3})*\.\d{2})$");

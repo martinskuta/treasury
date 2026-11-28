@@ -9,8 +9,10 @@ namespace Treasury.Api.Tests.Integrations;
 /// prints the words around it as touching pieces ("E-F|INANCE"), as the real PDF splits some words, and "\t"
 /// prints a wide gap ("3030\tBERN"). Pieces next to "|" or "\t" may only use the characters whose width
 /// <see cref="SyntheticPdf.ExactWidth"/> knows.
+/// <param name="ibanFirst">Prints the IBAN above the account number, as statements from 2018 on do, so the currency
+/// is a point above the IBAN instead of the account number.</param>
 public sealed class PostFinanceKontoauszugUntil2026(string from = "01.11.2016", string to = "30.11.2016",
-    string currency = "CHF", string iban = PostFinanceKontoauszugUntil2026.Iban)
+    string currency = "CHF", string iban = PostFinanceKontoauszugUntil2026.Iban, bool ibanFirst = false)
 {
     /// The IBAN the statement shows unless a test says otherwise (the public example IBAN for Switzerland).
     public const string Iban = "CH9300762011623852957";
@@ -162,10 +164,10 @@ public sealed class PostFinanceKontoauszugUntil2026(string from = "01.11.2016", 
         Put(page, 62.4, 505, $"Kontoauszug {from} - {to}");
         Put(page, HeadingLeft, 505, "Datum:");
         Put(page, 462, 505, "01.12.2016");
-        // The currency at the right margin, a point above the account number.
+        // The currency at the right margin, a point above the heading's next line.
         PutRight(page, 567, 475, currency);
-        Put(page, HeadingLeft, 474, "Kontonummer 00-000000-0");
-        Put(page, HeadingLeft, 464, $"IBAN {Grouped(iban)}");
+        Put(page, HeadingLeft, ibanFirst ? 464 : 474, "Kontonummer 00-000000-0");
+        Put(page, HeadingLeft, ibanFirst ? 474 : 464, $"IBAN {Grouped(iban)}");
         Put(page, HeadingLeft, 453, "BIC POFICHBEXXX");
         TableHeader(page, 431);
         return page;
