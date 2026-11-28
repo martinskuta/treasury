@@ -41,6 +41,21 @@ public sealed class PostFinanceKontoauszugUntil2026(string from = "01.11.2016", 
         return Text(text[1..]);
     }
 
+    /// A heading with a date and nothing else ("31.12.16 Preise"), above the rows of PostFinance's prices.
+    public PostFinanceKontoauszugUntil2026 Heading(string date, string text)
+    {
+        _day = date;
+        return Add(new Line(date, text, "", "", "", "", Continues: false));
+    }
+
+    /// A row of money out with its amount on its second line, as the rows under a <see cref="Heading"/> print it.
+    public PostFinanceKontoauszugUntil2026 DebitOnSecondLine(string amount, string? saldo, params string[] text)
+    {
+        Add(new Line("", text[0], "", "", "", "", Continues: false));
+        Add(new Line("", text[1], "", amount, _day, saldo ?? "", Continues: true));
+        return Text(text[2..]);
+    }
+
     /// Further lines of the text of the row above: after <see cref="NextPage"/>, a text block that runs over the
     /// page break.
     public PostFinanceKontoauszugUntil2026 Text(params string[] lines)

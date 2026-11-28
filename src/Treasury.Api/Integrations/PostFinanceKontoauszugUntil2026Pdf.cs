@@ -12,11 +12,14 @@ namespace Treasury.Api.Integrations;
 ///   01.12.2016"), and the currency is printed on its own, above the IBAN
 /// - the PDF splits some words into touching pieces ("E-F" "INANCE"), which are joined; and the text has wide gaps
 ///   between some words ("3030   BERN"), which become one space
+/// - rows are told apart by the gap between them, not by the line with the amount: under a heading the amount is on
+///   a row's second line
+/// - PostFinance's prices are listed under a dated heading, "31.12.16 Preise": a payment under it is a price, and
+///   "Preise" is the first line of its description; a credit under it (the interest) is not. A row whose text
+///   starts with "PREIS FÜR", as in the current layout, is a price too
 /// - the counterparty is the line after "AUFTRAGGEBER:", "ABSENDER:" or "ZAHLUNGSEMPFÄNGER:", or for an e-finance
 ///   payment ("E-FINANCE 01-12345-6") the payee's name on the line after it, joined with the next line when it ends
 ///   in a hyphen; PostFinance for its own prices; empty otherwise
-/// - a row whose text starts with "PREIS FÜR" is a price PostFinance charges, as in the current layout (not yet
-///   checked against a real statement of this layout)
 internal static class PostFinanceKontoauszugUntil2026Pdf
 {
     private const string ExportHint = PostFinanceKontoauszug.ExportHint;
@@ -71,8 +74,12 @@ internal static class PostFinanceKontoauszugUntil2026Pdf
             table.Opening ?? throw Unreadable("the opening Kontostand wasn't found"),
             table.Closing ?? throw Unreadable("the closing Kontostand wasn't found"),
             table.Total ?? (table.Rows.Count == 0 ? null : throw Unreadable("the table has no Total line")),
-            table.Rows.Select(r => new PostFinanceRow(r.Date, r.Text, r.Credit, r.Debit, r.Saldo,
-                Counterparty(r.Text), IsPrice(r.Text))).ToList());
+            table.Rows.Select(r =>
+            {
+                var price = r.IsPrice || r.Text[0].StartsWith("PREIS FÜR", StringComparison.Ordinal);
+                return new PostFinanceRow(r.Date, r.Text, r.Credit, r.Debit, r.Saldo,
+                    price ? "PostFinance" : Counterparty(r.Text), price);
+            }).ToList());
     }
 
     /// The statement's layout wasn't what Treasury expects.
@@ -113,11 +120,8 @@ internal static class PostFinanceKontoauszugUntil2026Pdf
 
     private static readonly string[] CounterpartyLabels = ["AUFTRAGGEBER:", "ABSENDER:", "ZAHLUNGSEMPFÄNGER:"];
 
-    private static bool IsPrice(List<string> text) => text[0].StartsWith("PREIS FÜR", StringComparison.Ordinal);
-
     private static string? Counterparty(List<string> text)
     {
-        if (IsPrice(text)) return "PostFinance";
         for (var i = 0; i < text.Count - 1; i++)
             if (CounterpartyLabels.Contains(text[i])) return text[i + 1];
         if (text.Count < 2 || !text[0].StartsWith("E-FINANCE ", StringComparison.Ordinal)) return null;
@@ -166,15 +170,26 @@ internal static class PostFinanceKontoauszugUntil2026Pdf
 
     // ---- lines to rows ----
 
-    /// Walks the table's lines page by page. The table may run over several pages, each with its own header; a
-    /// row's text block may continue on the next page.
+    /// Walks the table page by page, block by block. A block is a row, or a Kontostand or Total line, or a heading
+    /// such as "31.12.16 Preise": lines 11 points apart, with a wider gap (about 21 points) before the next block.
+    /// A row's amount may be on any of its lines (under a heading, it is on the second). The table may run over
+    /// several pages, each with its own header; a row's text may continue at the top of the next page.
     private sealed class Table
     {
+        /// Wider than the gap between a block's lines, narrower than the gap between blocks.
+        private const double BlockGap = 16;
+
+        /// The heading under which PostFinance lists its prices.
+        private const string PricesHeading = "Preise";
+
         public PostFinanceKontostand? Opening { get; private set; }
         public PostFinanceKontostand? Closing { get; private set; }
         public PostFinanceTotal? Total { get; private set; }
         public List<RowInProgress> Rows { get; } = [];
         private DateOnly? _date;
+
+        /// The heading the rows since the last date are under, if any.
+        private string? _heading;
 
         public void ReadPage(List<Line> lines, int page)
         {
@@ -182,66 +197,91 @@ internal static class PostFinanceKontoauszugUntil2026Pdf
                 ?? throw Unreadable($"page {page} has no table header, but the closing Kontostand wasn't reached yet");
             var columns = Columns.Of(header);
             // What is above the header is the page's own heading (title, account number, IBAN, page number).
+            var blocks = new List<List<Line>>();
             foreach (var line in lines.Where(l => l.Y < header.Y))
+                if (blocks.Count > 0 && blocks[^1][^1].Y - line.Y < BlockGap) blocks[^1].Add(line);
+                else blocks.Add([line]);
+            for (var i = 0; i < blocks.Count; i++)
             {
                 if (Closing is not null) return; // whatever follows the closing Kontostand is not the table
-                TableLine(columns.Split(line, page), $"page {page}, line '{line.Text}'");
+                Block(blocks[i].Select(l => (columns.Split(l, page), $"page {page}, line '{l.Text}'")).ToList(),
+                    firstOnPage: i == 0);
             }
         }
 
-        private void TableLine(Cells cells, string where)
+        private void Block(List<(Cells Cells, string Where)> lines, bool firstOnPage)
         {
-            var hasAmount = cells.Credit.Length > 0 || cells.Debit.Length > 0;
-            if (cells.Text == "Kontostand" && !hasAmount && cells.Valuta.Length == 0 && cells.Date.Length > 0
-                && cells.Saldo.Length > 0)
+            var where = lines[0].Where;
+            string Joined(Func<Cells, string> cell) =>
+                string.Join(' ', lines.Select(l => cell(l.Cells)).Where(c => c.Length > 0));
+            var (date, text, credit, debit, valuta, saldo) = (Joined(c => c.Date), Joined(c => c.Text),
+                Joined(c => c.Credit), Joined(c => c.Debit), Joined(c => c.Valuta), Joined(c => c.Saldo));
+            var hasAmount = credit.Length > 0 || debit.Length > 0;
+
+            if (text == "Kontostand" && !hasAmount && valuta.Length == 0 && date.Length > 0 && saldo.Length > 0)
             {
-                var kontostand = new PostFinanceKontostand(Date(cells.Date, where), ParseAmount(cells.Saldo, where));
+                var kontostand = new PostFinanceKontostand(Date(date, where), ParseAmount(saldo, where));
                 if (Opening is null) Opening = kontostand;
                 else Closing = kontostand;
                 return;
             }
             if (Opening is null) throw Unreadable($"the table doesn't start with the opening Kontostand ({where})");
 
-            if (cells.Text == "Total" && cells.Date.Length == 0 && cells.Valuta.Length == 0 && cells.Saldo.Length == 0)
+            if (text == "Total" && date.Length == 0 && valuta.Length == 0 && saldo.Length == 0)
             {
                 if (Total is not null) throw Unreadable($"the table has two Total lines ({where})");
                 Total = new PostFinanceTotal(
-                    cells.Credit.Length > 0 ? ParseAmount(cells.Credit, where) : 0,
-                    cells.Debit.Length > 0 ? ParseAmount(cells.Debit, where) : 0);
+                    credit.Length > 0 ? ParseAmount(credit, where) : 0,
+                    debit.Length > 0 ? ParseAmount(debit, where) : 0);
                 return;
             }
             if (Total is not null) throw Unreadable($"the table continues after its Total line ({where})");
 
+            var texts = lines.Select(l => l.Cells.Text).Where(t => t.Length > 0).ToList();
             if (hasAmount)
             {
-                // A row starts on the line that has its amount; the date is printed on a day's first row only.
-                if (cells.Credit.Length > 0 && cells.Debit.Length > 0)
+                if (lines.Count(l => l.Cells.Credit.Length > 0 || l.Cells.Debit.Length > 0) > 1)
+                    throw Unreadable($"a row has more than one amount ({where})");
+                if (credit.Length > 0 && debit.Length > 0)
                     throw Unreadable($"a row has both a Gutschrift and a Lastschrift ({where})");
-                if (cells.Text.Length == 0) throw Unreadable($"a row has an amount but no text ({where})");
-                if (cells.Date.Length > 0) _date = Date(cells.Date, where);
-                Rows.Add(new RowInProgress(
+                if (texts.Count == 0) throw Unreadable($"a row has an amount but no text ({where})");
+                // The date is printed on a day's first row only; a new day ends the heading the rows were under.
+                if (date.Length > 0) (_date, _heading) = (Date(date, where), null);
+                // A heading goes with the payments under it (PostFinance's prices), not with a credit among them
+                // (the interest).
+                var heading = debit.Length > 0 ? _heading : null;
+                var row = new RowInProgress(
                     _date ?? throw Unreadable($"the first row has no date ({where})"),
-                    cells.Credit.Length > 0 ? ParseAmount(cells.Credit, where) : null,
-                    cells.Debit.Length > 0 ? ParseAmount(cells.Debit, where) : null,
-                    cells.Saldo.Length > 0 ? ParseAmount(cells.Saldo, where) : null)
-                {
-                    Text = { cells.Text },
-                });
+                    credit.Length > 0 ? ParseAmount(credit, where) : null,
+                    debit.Length > 0 ? ParseAmount(debit, where) : null,
+                    saldo.Length > 0 ? ParseAmount(saldo, where) : null,
+                    IsPrice: heading == PricesHeading);
+                if (heading is not null) row.Text.Add(heading);
+                row.Text.AddRange(texts);
+                Rows.Add(row);
                 return;
             }
 
-            // Anything else can only be a further line of the text of the row above.
-            if (cells.Text.Length == 0 || cells.Date.Length > 0 || cells.Valuta.Length > 0 || cells.Saldo.Length > 0
-                || Rows.Count == 0)
+            // A date and a word, and nothing else: the heading of the rows that follow, on that day.
+            if (lines.Count == 1 && date.Length > 0 && text.Length > 0 && valuta.Length == 0 && saldo.Length == 0)
+            {
+                (_date, _heading) = (Date(date, where), text);
+                return;
+            }
+
+            // Otherwise only the rest of the text of the last row, run over onto this page.
+            if (!firstOnPage || date.Length > 0 || valuta.Length > 0 || saldo.Length > 0 || Rows.Count == 0
+                || texts.Count != lines.Count)
                 throw Unreadable($"the table has a line that is neither a row nor part of a row's text ({where})");
-            Rows[^1].Text.Add(cells.Text);
+            Rows[^1].Text.AddRange(texts);
         }
 
         private static DateOnly Date(string text, string where) =>
             TryDate(text, "dd.MM.yy", out var date) ? date : throw Unreadable($"'{text}' is not a date ({where})");
     }
 
-    private sealed record RowInProgress(DateOnly Date, decimal? Credit, decimal? Debit, decimal? Saldo)
+    /// <param name="IsPrice">The row is listed under PostFinance's "Preise" heading.</param>
+    private sealed record RowInProgress(DateOnly Date, decimal? Credit, decimal? Debit, decimal? Saldo, bool IsPrice)
     {
         public List<string> Text { get; } = [];
     }

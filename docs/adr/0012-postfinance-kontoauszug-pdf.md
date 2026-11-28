@@ -23,6 +23,7 @@ Reading a PDF is fragile, so the reader follows ADR-0010 and trusts nothing it c
   needed.
 - The old layout's PDF splits some words into touching pieces ("E-F" "INANCE"); its reader joins them, so its
   descriptions read like the current ones. For an e-finance payment it takes the line after "E-FINANCE …" as the
-  counterparty, as that layout doesn't label it. Its prices are recognised by "PREIS FÜR" like the current layout's,
-  not yet checked against a real old price row.
+  counterparty, as that layout doesn't label it. That layout lists PostFinance's prices under a dated "Preise"
+  heading, with each price's amount on its second line, so its reader tells rows apart by the gap between them
+  rather than by the line with the amount; a payment under the heading is a price, a credit (the interest) is not.
 - The real statements hold personal data and are never committed; tests build synthetic PDFs.

@@ -66,6 +66,36 @@ public class PostFinanceUntil2026Tests
     }
 
     [Test]
+    public async Task Payments_under_the_preise_heading_are_prices_and_the_interest_among_them_is_not()
+    {
+        var statement = Read(new PostFinanceKontoauszugUntil2026("01.12.2016", "31.12.2016")
+            .Opening("30.11.16", "100.00")
+            .Debit("12.12.16", "10.00", "90.00", "E-F|INANCE 01-1|2345-6", "EXAMPLE SHOP")
+            .Heading("31.12.16", "Preise")
+            .DebitOnSecondLine("2.00", null, "KARTE NR. XXXX0001", "FÜR BARGELDBEZUG AM BANCOMAT", "IM INLAND")
+            .DebitOnSecondLine("2.00", null, "E-FINANCE KONTO: 00-000000-0", "FÜR GIRO INTERNATIONAL")
+            .Credit(null, "0.45", "86.45", "ZINSABSCHLUSS 010116 - 311216")
+            .Total("0.45", "14.00")
+            .Closing("31.12.16", "86.45"));
+
+        var dec31 = new DateOnly(2016, 12, 31);
+        await Assert.That(statement.Rows.Skip(1)).IsEquivalentTo(new[]
+        {
+            new StatementRow(dec31, -2.00m, "CHF",
+                "Preise\nKARTE NR. XXXX0001\nFÜR BARGELDBEZUG AM BANCOMAT\nIM INLAND", "PostFinance")
+            {
+                SuggestedTags = ["fee"],
+            },
+            new StatementRow(dec31, -2.00m, "CHF",
+                "Preise\nE-FINANCE KONTO: 00-000000-0\nFÜR GIRO INTERNATIONAL", "PostFinance")
+            {
+                SuggestedTags = ["fee"],
+            },
+            new StatementRow(dec31, 0.45m, "CHF", "ZINSABSCHLUSS 010116 - 311216"),
+        });
+    }
+
+    [Test]
     public async Task The_currency_is_the_one_printed_above_the_iban()
     {
         var statement = Read(new PostFinanceKontoauszugUntil2026(currency: "EUR")
